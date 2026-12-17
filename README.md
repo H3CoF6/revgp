@@ -2,28 +2,54 @@
 
 Cross-platform open-source host program for **ChameleonMini RevGP / PCR Panda V2.0 / pcr532**, written in Rust.
 
-> Status: workspace skeleton / work in progress.
+> Status: protocol core, BLE/serial transports, and XMODEM dump/detection transfer are working. CLI supports `info`, slot/group queries and updates, UID updates, raw commands, detection download/clear, and dump download/upload. Crypto1 key recovery is not implemented yet.
 
 ## Workspace layout
 
 | Crate | Description |
 |---|---|
-| `crates/revgp-core` | Protocol commands, transport abstraction, detection data parser |
+| `crates/revgp-core` | Transport-agnostic protocol commands, response parser, device session, XMODEM, detection data parser |
+| `crates/revgp-transport-serial` | USB serial / UART transport (8N1, default 115200 baud) |
+| `crates/revgp-transport-ble` | BLE GATT transparent-UART transport (`ff00/ff01/ff02`) |
 | `crates/revgp-crypto1` | Crypto1 primitives and offline key recovery (mfkey32, ...) |
 | `crates/revgp-cli` | Command-line interface (`revgp`) |
 
-A desktop GUI crate (`eframe`) can be added later as an additional workspace member.
+The upper layers only depend on `revgp_core::Transport`; serial and BLE are
+interchangeable transport implementations behind that trait. A desktop GUI
+crate (`eframe`) can be added later without touching the transports or
+protocol layer.
+
+## Usage
+
+```sh
+# BLE (address or advertised device name)
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D info
+cargo run -p revgp-cli -- --device 'PcrGP_V2.0(BLE)' info
+
+# Serial (once the host serial driver exposes /dev/ttyUSB0)
+cargo run -p revgp-cli -- --device /dev/ttyUSB0 --baud 115200 info
+
+# Read-only queries
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D slot
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D raw 'UIDSIZE?'
+
+# XMODEM transfers
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D detect get detect.bin
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D detect clear
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D dump get dump.bin --size 4096
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D dump put dump.bin
+```
 
 ## Planned features
 
-- Transports: USB serial, classic Bluetooth RFCOMM/SPP, BLE GATT transparent UART
-- Slot/group selection, UID setting
-- Card dump upload/download (XMODEM)
-- Detection data download/clear/parse
+- Real serial / BLE transports (working; RFCOMM/SPP still TODO)
+- Slot/group selection, UID setting (working)
+- Card dump upload/download via XMODEM (working; upload not yet live-tested)
+- Detection data download/clear/parse via XMODEM (working)
 - Crypto1 attacks: mfkey32, darkside, nested, hardnested (incremental)
 - Optional cross-platform desktop GUI
 
-## Build
+## Build and test
 
 ```sh
 cargo build

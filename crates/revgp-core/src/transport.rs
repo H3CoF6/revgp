@@ -1,17 +1,23 @@
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use crate::error::Result;
 
 /// Byte-oriented connection to a RevGP device.
 ///
-/// Implementations will cover serial ports, classic Bluetooth RFCOMM/SPP,
-/// and BLE GATT transparent-UART bridges.
+/// This is the transport boundary: serial ports, classic Bluetooth
+/// RFCOMM/SPP, and BLE GATT transparent-UART bridges all implement this trait.
+/// Upper layers (protocol/session/CLI/GUI) only depend on [`Transport`] and do
+/// not know which physical link is in use.
 pub trait Transport: Send {
     /// Write all bytes to the transport.
     fn write_all(&mut self, data: &[u8]) -> Result<()>;
 
-    /// Read up to `buf.len()` bytes, returning `Ok(0)` if no data is available.
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize>;
+    /// Read up to `buf.len()` bytes.
+    ///
+    /// Implementations block for at most `timeout` and return `Ok(0)` when no
+    /// bytes arrived before the timeout expired.
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize>;
 
     /// Flush pending writes.
     fn flush(&mut self) -> Result<()> {
@@ -30,6 +36,24 @@ pub trait Transport: Send {
         bytes.extend_from_slice(b"\r\n");
         self.write_all(&bytes)?;
         self.flush()
+    }
+}
+
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn write_all(&mut self, data: &[u8]) -> Result<()> {
+        (**self).write_all(data)
+    }
+
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize> {
+        (**self).read(buf, timeout)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        (**self).flush()
+    }
+
+    fn is_connected(&self) -> bool {
+        (**self).is_connected()
     }
 }
 
@@ -76,7 +100,7 @@ impl Transport for MockTransport {
         Ok(())
     }
 
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+    fn read(&mut self, buf: &mut [u8], _timeout: Duration) -> Result<usize> {
         let count = buf.len().min(self.rx.len());
         for slot in buf.iter_mut().take(count) {
             if let Some(byte) = self.rx.pop_front() {
@@ -98,8 +122,11 @@ mod tests {
         assert_eq!(transport.written(), b"PCRPANDA?\r\n");
 
         let mut buf = [0u8; 8];
-        let n = transport.read(&mut buf).unwrap();
+        let n = transport.read(&mut buf, Duration::from_millis(10)).unwrap();
         assert_eq!(&buf[..n], b"OK\r\n");
-        assert_eq!(transport.read(&mut buf).unwrap(), 0);
+        assert_eq!(
+            transport.read(&mut buf, Duration::from_millis(10)).unwrap(),
+            0
+        );
     }
 }

@@ -4,6 +4,8 @@ members = [
     "crates/revgp-core",
     "crates/revgp-crypto1",
     "crates/revgp-cli",
+    "crates/revgp-transport-serial",
+    "crates/revgp-transport-ble",
 ]
 
 [workspace.package]
@@ -16,8 +18,15 @@ rust-version = "1.85"
 [workspace.dependencies]
 revgp-core = { path = "crates/revgp-core" }
 revgp-crypto1 = { path = "crates/revgp-crypto1" }
+revgp-transport-serial = { path = "crates/revgp-transport-serial" }
+revgp-transport-ble = { path = "crates/revgp-transport-ble" }
+btleplug = "0.13.6"
 clap = { version = "4.6", features = ["derive"] }
+futures = "0.3"
+serialport = { version = "4.10", default-features = false }
 thiserror = "2.0"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+uuid = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

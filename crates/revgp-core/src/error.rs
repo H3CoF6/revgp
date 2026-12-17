@@ -6,6 +6,9 @@ pub enum Error {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("transport error: {0}")]
+    Transport(String),
+
     #[error("protocol error: {0}")]
     Protocol(String),
 
@@ -14,6 +17,12 @@ pub enum Error {
 
     #[error("invalid detection data: {0}")]
     InvalidDetectionData(String),
+
+    #[error("device returned error {code}: {message}")]
+    Device { code: u16, message: String },
+
+    #[error("timed out waiting for device response")]
+    Timeout,
 
     #[error("transport is not connected")]
     NotConnected,

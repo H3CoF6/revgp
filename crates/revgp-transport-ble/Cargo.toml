@@ -1,0 +1,15 @@
+[package]
+name = "revgp-transport-ble"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+btleplug.workspace = true
+futures.workspace = true
+revgp-core.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

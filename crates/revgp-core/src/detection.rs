@@ -1,9 +1,22 @@
 use crate::error::{Error, Result};
 
+/// Unit magic used by RevGP detection records.
+pub const DETECTION_UNIT_MAGIC: u8 = 0xC0;
+/// Crypto1 detection record for key A.
+pub const DETECTION_TYPE_KEY_A: u8 = 0x60;
+/// Crypto1 detection record for key B.
+pub const DETECTION_TYPE_KEY_B: u8 = 0x61;
+
 const UNIT_HEADER_LEN: usize = 2;
 const UNIT_MIN_PAYLOAD_LEN: usize = 18;
 
 /// One detection record captured by the device.
+///
+/// Verified against the Android client's `DetectionResult.processResult`:
+/// - packet header: `u16` total length, little-endian
+/// - unit: `magic=0xC0`, `len_unit`, then payload
+/// - payload: `type`, `block`, `uid`, `nt`, `nr`, `ar`, optional padding
+/// - `uid` and all nonces are 4-byte big-endian integers
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectionUnit {
     pub magic: u8,
@@ -17,6 +30,18 @@ pub struct DetectionUnit {
     pub padding: Vec<u8>,
 }
 
+impl DetectionUnit {
+    /// Whether this unit is a MIFARE Classic nonce record (key A or key B).
+    pub fn is_classic_nonce(&self) -> bool {
+        matches!(self.unit_type, DETECTION_TYPE_KEY_A | DETECTION_TYPE_KEY_B)
+    }
+
+    /// Whether this record is for key A (`true`) or key B (`false`).
+    pub fn is_key_a(&self) -> bool {
+        self.unit_type == DETECTION_TYPE_KEY_A
+    }
+}
+
 /// A parsed detection data packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectionPacket {
@@ -24,22 +49,13 @@ pub struct DetectionPacket {
 }
 
 impl DetectionPacket {
-    /// Parse a detection packet from raw bytes.
-    ///
-    /// Layout (matching `DetectionData.c`):
-    /// `u16 length` followed by `length - 2` bytes of units. Each unit is
-    /// `magic: u8, len_unit: u8`, then `len_unit` payload bytes containing
-    /// `type, block, uid, nt, nr, ar` in big-endian order, followed by padding.
-    ///
-    /// The original C parser reads the packet length in host byte order, so
-    /// little-endian is assumed here until hardware captures are verified.
-    pub fn parse(data: &[u8]) -> Result<Self> {
+    /// Read and validate the 16-bit declared packet length (little-endian).
+    pub fn declared_length(data: &[u8]) -> Result<usize> {
         if data.len() < 2 {
             return Err(Error::InvalidDetectionData(
                 "missing 16-bit packet length".into(),
             ));
         }
-
         let declared_len = u16::from_le_bytes([data[0], data[1]]) as usize;
         if declared_len < 2 {
             return Err(Error::InvalidDetectionData(format!(
@@ -52,7 +68,12 @@ impl DetectionPacket {
                 data.len()
             )));
         }
+        Ok(declared_len)
+    }
 
+    /// Parse a detection packet from raw bytes (including fixed-size padding).
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let declared_len = Self::declared_length(data)?;
         let body = &data[2..declared_len];
         let mut units = Vec::new();
         let mut offset = 0;
@@ -68,6 +89,11 @@ impl DetectionPacket {
             let len_unit = body[offset + 1];
             let unit_total = UNIT_HEADER_LEN + len_unit as usize;
 
+            if magic != DETECTION_UNIT_MAGIC {
+                return Err(Error::InvalidDetectionData(format!(
+                    "unexpected unit magic 0x{magic:02X} at offset {offset}"
+                )));
+            }
             if unit_total > body.len() - offset {
                 return Err(Error::InvalidDetectionData(format!(
                     "truncated unit at offset {offset}: need {unit_total} bytes"
@@ -109,33 +135,57 @@ fn read_u32_be(bytes: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_single_unit_packet() {
-        let mut unit = vec![
-            0xA5, // magic
-            0x12, // len_unit (18 payload bytes, no padding)
-            0x01, // type
-            0x02, // block
-        ];
-        unit.extend_from_slice(&0x1234_5678u32.to_be_bytes());
+    fn make_unit(unit_type: u8, block: u8, uid: u32) -> Vec<u8> {
+        let mut unit = vec![DETECTION_UNIT_MAGIC, 18, unit_type, block];
+        unit.extend_from_slice(&uid.to_be_bytes());
         unit.extend_from_slice(&0x1111_2222u32.to_be_bytes());
         unit.extend_from_slice(&0x3333_4444u32.to_be_bytes());
         unit.extend_from_slice(&0x5555_6666u32.to_be_bytes());
+        unit
+    }
 
+    #[test]
+    fn parses_single_unit_packet() {
+        let unit = make_unit(DETECTION_TYPE_KEY_A, 0x02, 0x1234_5678);
         let mut packet = ((unit.len() + 2) as u16).to_le_bytes().to_vec();
         packet.extend_from_slice(&unit);
 
         let parsed = DetectionPacket::parse(&packet).unwrap();
         assert_eq!(parsed.units.len(), 1);
         let record = &parsed.units[0];
-        assert_eq!(record.magic, 0xA5);
-        assert_eq!(record.unit_type, 0x01);
+        assert_eq!(record.magic, DETECTION_UNIT_MAGIC);
+        assert_eq!(record.unit_type, DETECTION_TYPE_KEY_A);
         assert_eq!(record.block, 0x02);
         assert_eq!(record.uid, 0x1234_5678);
         assert_eq!(record.nonce_nt, 0x1111_2222);
         assert_eq!(record.nonce_nr, 0x3333_4444);
         assert_eq!(record.nonce_ar, 0x5555_6666);
+        assert!(record.is_classic_nonce());
+        assert!(record.is_key_a());
         assert!(record.padding.is_empty());
+    }
+
+    #[test]
+    fn parses_multiple_units_with_trailing_xmodem_padding() {
+        let mut body = make_unit(DETECTION_TYPE_KEY_A, 0, 1);
+        body.extend_from_slice(&make_unit(DETECTION_TYPE_KEY_B, 1, 2));
+        let mut packet = ((body.len() + 2) as u16).to_le_bytes().to_vec();
+        packet.extend_from_slice(&body);
+        packet.resize(4096, 0xFF);
+
+        let parsed = DetectionPacket::parse(&packet).unwrap();
+        assert_eq!(parsed.units.len(), 2);
+        assert_eq!(parsed.units[1].unit_type, DETECTION_TYPE_KEY_B);
+        assert!(!parsed.units[1].is_key_a());
+    }
+
+    #[test]
+    fn rejects_bad_magic() {
+        let mut unit = make_unit(DETECTION_TYPE_KEY_A, 0, 1);
+        unit[0] = 0xA5;
+        let mut packet = ((unit.len() + 2) as u16).to_le_bytes().to_vec();
+        packet.extend_from_slice(&unit);
+        assert!(DetectionPacket::parse(&packet).is_err());
     }
 
     #[test]
