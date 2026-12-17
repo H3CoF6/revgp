@@ -1,6 +1,23 @@
-[package]
-name = "revgp"
+[workspace]
+resolver = "3"
+members = [
+    "crates/revgp-core",
+    "crates/revgp-crypto1",
+    "crates/revgp-cli",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
+authors = ["H3CoF6"]
+rust-version = "1.85"
 
-[dependencies]
+[workspace.dependencies]
+revgp-core = { path = "crates/revgp-core" }
+revgp-crypto1 = { path = "crates/revgp-crypto1" }
+clap = { version = "4.6", features = ["derive"] }
+thiserror = "2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
