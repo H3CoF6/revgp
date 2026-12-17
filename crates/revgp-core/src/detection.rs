@@ -40,6 +40,12 @@ impl DetectionUnit {
     pub fn is_key_a(&self) -> bool {
         self.unit_type == DETECTION_TYPE_KEY_A
     }
+
+    /// Convert the raw nonce record into the group key `(uid, block, key_a)`
+    /// used to cluster samples that share one Crypto1 key.
+    pub fn group_key(&self) -> (u32, u8, bool) {
+        (self.uid, self.block, self.is_key_a())
+    }
 }
 
 /// A parsed detection data packet.

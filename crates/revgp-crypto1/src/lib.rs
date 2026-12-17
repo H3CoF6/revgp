@@ -4,7 +4,9 @@
 //! attacks can be tested against captured vectors and reused by both the CLI
 //! and a future desktop GUI.
 
+pub mod crypto1;
 pub mod key;
+pub mod lfsr;
 pub mod mfkey32;
 
 pub use key::Crypto1Key;

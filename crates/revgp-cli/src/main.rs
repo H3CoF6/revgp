@@ -239,12 +239,62 @@ fn run(cli: Cli) -> Result<()> {
             }
         },
         Commands::Crypto { action } => match action {
-            CryptoAction::Mfkey32 { .. } => {
-                return Err(Error::Unsupported("crypto mfkey32 command"));
+            CryptoAction::Mfkey32 { file } => {
+                let data = std::fs::read(file)?;
+                let packet = DetectionPacket::parse(&data)?;
+                let results = crack_detection_packet(&packet);
+                if results.is_empty() {
+                    return Err(Error::Protocol(
+                        "no recoverable key groups in detection data".into(),
+                    ));
+                }
+                for (unit_type, block, uid, recovery) in results {
+                    let key_kind = if unit_type == revgp_core::detection::DETECTION_TYPE_KEY_A {
+                        "KeyA"
+                    } else {
+                        "KeyB"
+                    };
+                    println!(
+                        "uid={uid:08X} block={block} {key_kind} key={} ({}/{} samples verified)",
+                        recovery.key, recovery.matched, recovery.total
+                    );
+                }
             }
         },
     }
     Ok(())
+}
+
+/// Cluster classic nonce units by `(uid, block, key A/B)` and recover one key
+/// per group using mfkey32v2.
+fn crack_detection_packet(
+    packet: &DetectionPacket,
+) -> Vec<(u8, u8, u32, revgp_crypto1::mfkey32::GroupRecovery)> {
+    use std::collections::BTreeMap;
+
+    let mut groups: BTreeMap<(u8, u8, u32), Vec<revgp_crypto1::NonceSample>> = BTreeMap::new();
+    for unit in &packet.units {
+        if !unit.is_classic_nonce() {
+            continue;
+        }
+        groups
+            .entry((unit.unit_type, unit.block, unit.uid))
+            .or_default()
+            .push(revgp_crypto1::NonceSample::new(
+                unit.uid,
+                unit.nonce_nt,
+                unit.nonce_nr,
+                unit.nonce_ar,
+            ));
+    }
+
+    let mut results = Vec::new();
+    for ((unit_type, block, uid), samples) in groups {
+        if let Some(recovery) = revgp_crypto1::mfkey32::recover_key_for_group(&samples) {
+            results.push((unit_type, block, uid, recovery));
+        }
+    }
+    results
 }
 
 fn open_device(cli: &Cli) -> Result<Device<Box<dyn Transport>>> {

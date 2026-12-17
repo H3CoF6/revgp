@@ -2,7 +2,7 @@
 
 Cross-platform open-source host program for **ChameleonMini RevGP / PCR Panda V2.0 / pcr532**, written in Rust.
 
-> Status: protocol core, BLE/serial transports, and XMODEM dump/detection transfer are working. CLI supports `info`, slot/group queries and updates, UID updates, raw commands, detection download/clear, and dump download/upload. Crypto1 key recovery is not implemented yet.
+> Status: protocol core, BLE/serial transports, XMODEM dump/detection transfer, and offline Crypto1 key recovery (mfkey32v2) are working. CLI supports `info`, slot/group queries and updates, UID updates, raw commands, detection download/clear, dump download/upload, and `crypto mfkey32 <detect.bin>`.
 
 ## Workspace layout
 
@@ -38,6 +38,9 @@ cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D detect get detect.bin
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D detect clear
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D dump get dump.bin --size 4096
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D dump put dump.bin
+
+# Offline Crypto1 key recovery from a detection capture
+cargo run -p revgp-cli -- crypto mfkey32 detect.bin
 ```
 
 ## Planned features
@@ -46,7 +49,7 @@ cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D dump put dump.bin
 - Slot/group selection, UID setting (working)
 - Card dump upload/download via XMODEM (working; upload not yet live-tested)
 - Detection data download/clear/parse via XMODEM (working)
-- Crypto1 attacks: mfkey32, darkside, nested, hardnested (incremental)
+- Crypto1 attacks: mfkey32v2 (working, offline from detection data), darkside, nested, hardnested (incremental)
 - Optional cross-platform desktop GUI
 
 ## Build and test
