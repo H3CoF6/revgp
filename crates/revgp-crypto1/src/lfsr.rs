@@ -536,6 +536,132 @@ impl Ctx {
     }
 }
 
+/// Extend `table` by one keystream bit for `lfsr_recovery64` (in-place
+/// equivalent of the reference `extend_table_simple`).
+fn extend_table_simple(table: &[u32], dst: &mut Vec<u32>, bit: u8) {
+    dst.clear();
+    for &v0 in table {
+        let v = v0 << 1;
+        let f0 = crate::crypto1::filter(v);
+        let f1 = crate::crypto1::filter(v | 1);
+        if f0 != f1 {
+            dst.push(v | ((f0 ^ bit) as u32));
+        } else if f0 == bit {
+            dst.push(v);
+            dst.push(v | 1);
+        }
+    }
+}
+
+/// Reverse 64 bits of keystream (`ks2`, `ks3`) into possible cipher states.
+///
+/// Port of the optimized `lfsr_recovery64` from crapto1. Used by mfkey64:
+/// one complete authentication (reader response + tag response) is enough.
+pub fn lfsr_recovery64(ks2: u32, ks3: u32) -> Vec<Crypto1State> {
+    const S1: [u32; 19] = [
+        0x62141, 0x310A0, 0x18850, 0x0C428, 0x06214, 0x0310A, 0x85E30, 0xC69AD, 0x634D6, 0xB5CDE,
+        0xDE8DA, 0x6F46D, 0xB3C83, 0x59E41, 0xA8995, 0xD027F, 0x6813F, 0x3409F, 0x9E6FA,
+    ];
+    const S2: [u32; 19] = [
+        0x3A557B00, 0x5D2ABD80, 0x2E955EC0, 0x174AAF60, 0x0BA557B0, 0x05D2ABD8, 0x0449DE68,
+        0x048464B0, 0x42423258, 0x278192A8, 0x156042D0, 0x0AB02168, 0x43F89B30, 0x61FC4D98,
+        0x765EAD48, 0x7D8FDD20, 0x7EC7EE90, 0x7F63F748, 0x79117020,
+    ];
+    const T1: [u32; 32] = [
+        0x4F37D, 0x279BE, 0x97A6A, 0x4BD35, 0x25E9A, 0x12F4D, 0x097A6, 0x80D66, 0xC4006, 0x62003,
+        0xB56B4, 0x5AB5A, 0xA9318, 0xD0F39, 0x6879C, 0xB057B, 0x582BD, 0x2C15E, 0x160AF, 0x8F6E2,
+        0xC3DC4, 0xE5857, 0x72C2B, 0x39615, 0x98DBF, 0xC806A, 0xE0680, 0x70340, 0x381A0, 0x98665,
+        0x4C332, 0xA272C,
+    ];
+    const T2: [u32; 32] = [
+        0x3C88B810, 0x5E445C08, 0x2982A580, 0x14C152C0, 0x4A60A960, 0x253054B0, 0x52982A58,
+        0x2FEC9EA8, 0x1156C4D0, 0x08AB6268, 0x42F53AB0, 0x217A9D58, 0x161DC528, 0x0DAE6910,
+        0x46D73488, 0x25CB11C0, 0x52E588E0, 0x6972C470, 0x34B96238, 0x5CFC3A98, 0x28DE96C8,
+        0x12CFC0E0, 0x4967E070, 0x64B3F038, 0x74F97398, 0x7CDC3248, 0x38CE92A0, 0x1C674950,
+        0x0E33A4A8, 0x01B959D0, 0x40DCACE8, 0x26CEDDF0,
+    ];
+    const C1: [u32; 3] = [0x846B5, 0x4235A, 0x211AD];
+    const C2: [u32; 3] = [0x1A822E0, 0x21A822E0, 0x21A822E0];
+
+    let mut oks = [0u8; 32];
+    let mut eks = [0u8; 32];
+    for i in (0..32).step_by(2) {
+        oks[i >> 1] = bebit(ks2, i as u32) as u8;
+        oks[16 + (i >> 1)] = bebit(ks3, i as u32) as u8;
+    }
+    for i in (1..32).step_by(2) {
+        eks[i >> 1] = bebit(ks2, i as u32) as u8;
+        eks[16 + (i >> 1)] = bebit(ks3, i as u32) as u8;
+    }
+
+    let mut states = Vec::new();
+    let mut table = Vec::with_capacity(1 << 17);
+    let mut scratch = Vec::with_capacity(1 << 17);
+    for i in (0..=0xfffff).rev() {
+        if crate::crypto1::filter(i) != oks[0] {
+            continue;
+        }
+        table.clear();
+        table.push(i);
+        let mut alive = true;
+        for j in 1..29 {
+            extend_table_simple(&table, &mut scratch, oks[j]);
+            std::mem::swap(&mut table, &mut scratch);
+            if table.is_empty() {
+                alive = false;
+                break;
+            }
+        }
+        if !alive {
+            continue;
+        }
+
+        let mut low = 0u32;
+        for &s in &S1 {
+            low = (low << 1) | parity(i & s);
+        }
+        let mut hi = [0u8; 32];
+        for (j, &t) in T1.iter().enumerate() {
+            hi[j] = parity(i & t) as u8;
+        }
+
+        for &entry in &table {
+            let mut tail = entry;
+            let mut ok = true;
+            for j in 0..3 {
+                tail <<= 1;
+                tail |= parity((i & C1[j]) ^ (tail & C2[j]));
+                if crate::crypto1::filter(tail) != oks[29 + j] {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let mut win = 0u32;
+            for &s in &S2 {
+                win = (win << 1) | parity(tail & s);
+            }
+            win ^= low;
+            for j in 0..32 {
+                win = (win << 1) ^ (hi[j] as u32) ^ parity(tail & T2[j]);
+                if crate::crypto1::filter(win) != eks[j] {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            tail = (tail << 1) | parity(LF_POLY_EVEN & tail);
+            let odd = tail ^ parity(LF_POLY_ODD & win);
+            states.push(Crypto1State { odd, even: win });
+        }
+    }
+    states
+}
+
 /// Recover all Crypto1 LFSR states producing `ks2` (32 bits of keystream).
 ///
 /// `input` is the word clocked into the LFSR while the keystream was
@@ -603,7 +729,7 @@ pub fn lfsr_recovery32(ks2: u32, input: u32) -> Vec<Crypto1State> {
                 b.e_len,
                 eks >> 8,
                 7,
-                (input_ctx << 1) >> 8,
+                input_ctx >> 8,
                 0,
             );
             local.states
@@ -666,5 +792,25 @@ mod tests {
             crypto1_get_lfsr(&st) == key
         });
         assert!(found);
+    }
+
+    #[test]
+    fn recovery64_recovers_key_from_vector() {
+        // PM3 tools/mfc/card_reader/mfkey_examples.md
+        let uid = 0x9C599B32u32;
+        let nt = 0x82A4166Cu32;
+        let nr_enc = 0xA1E458CEu32;
+        let ar_enc = 0x6EEA41E0u32;
+        let at_enc = 0x5CADF439u32;
+        let ks2 = ar_enc ^ crate::crypto1::prng_successor(nt, 64);
+        let ks3 = at_enc ^ crate::crypto1::prng_successor(nt, 96);
+        let mut states = lfsr_recovery64(ks2, ks3);
+        assert!(!states.is_empty());
+        let mut st = states.remove(0);
+        lfsr_rollback_word(&mut st, 0, false);
+        lfsr_rollback_word(&mut st, 0, false);
+        lfsr_rollback_word(&mut st, nr_enc, true);
+        lfsr_rollback_word(&mut st, uid ^ nt, false);
+        assert_eq!(crypto1_get_lfsr(&st), 0x0000_ffff_ffff_ffff);
     }
 }

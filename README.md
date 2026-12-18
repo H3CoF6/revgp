@@ -2,7 +2,7 @@
 
 Cross-platform open-source host program for **ChameleonMini RevGP / PCR Panda V2.0 / pcr532**, written in Rust.
 
-> Status: protocol core, BLE/serial transports, XMODEM dump/detection transfer, and offline Crypto1 key recovery (mfkey32v2) are working. CLI supports `info`, slot/group queries and updates, UID updates, raw commands, detection download/clear, dump download/upload, and `crypto mfkey32 <detect.bin>`.
+> Status: protocol core, BLE/serial transports, XMODEM dump/detection transfer, and offline Crypto1 attack suite are working. CLI supports `info`, slot/group queries and updates, UID updates, raw commands, detection download/clear, dump download/upload, and offline key recovery (`mfkey32`, `mfkey32v2`, `mfkey32nested`, `mfkey64`, darkside `nonce2key`, and hardnested).
 
 ## Workspace layout
 
@@ -11,7 +11,7 @@ Cross-platform open-source host program for **ChameleonMini RevGP / PCR Panda V2
 | `crates/revgp-core` | Transport-agnostic protocol commands, response parser, device session, XMODEM, detection data parser |
 | `crates/revgp-transport-serial` | USB serial / UART transport (8N1, default 115200 baud) |
 | `crates/revgp-transport-ble` | BLE GATT transparent-UART transport (`ff00/ff01/ff02`) |
-| `crates/revgp-crypto1` | Crypto1 primitives and offline key recovery (mfkey32, ...) |
+| `crates/revgp-crypto1` | Crypto1 primitives, PRNG helpers and offline key recovery (mfkey*, darkside, hardnested) |
 | `crates/revgp-cli` | Command-line interface (`revgp`) |
 
 The upper layers only depend on `revgp_core::Transport`; serial and BLE are
@@ -39,9 +39,38 @@ cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D detect clear
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D dump get dump.bin --size 4096
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D dump put dump.bin
 
-# Offline Crypto1 key recovery from a detection capture
+# Offline Crypto1 key recovery from a detection capture (mfkey32v2 groups)
 cargo run -p revgp-cli -- crypto mfkey32 detect.bin
+
+# Individual offline attacks (hex arguments, 0x optional)
+cargo run -p revgp-cli -- crypto mfkey32-classic <uid> <nt> <nr0> <ar0> <nr1> <ar1>
+cargo run -p revgp-cli -- crypto mfkey32v2 <uid> <nt0> <nr0> <ar0> <nt1> <nr1> <ar1>
+cargo run -p revgp-cli -- crypto mfkey32nested <uid> <nt> <nt_enc> <nr_enc> <ar_enc>
+cargo run -p revgp-cli -- crypto mfkey64 <uid> <nt> <nr> <ar> <at>
+cargo run -p revgp-cli -- crypto darkside <uid> <nt> <par_info> <ks_info> [--nr N] [--ar A]
+cargo run -p revgp-cli -- crypto hardnested nonces.bin
+cargo run -p revgp-cli -- crypto prng <nt1> [nt2 ...]
 ```
+
+## Crypto1 attacks implemented
+
+| Attack | Module | Notes |
+|---|---|---|
+| mfkey32 (classic) | `mfkey::mfkey32` | two reader responses, same tag nonce |
+| mfkey32v2 / Moebius | `mfkey::mfkey32v2` | two reader responses, different tag nonces; also drives `crypto mfkey32 <detect.bin>` |
+| mfkey32nested | `mfkey::mfkey32nested` | known-plaintext-nT nested scenario |
+| mfkey64 | `mfkey::mfkey64` | one complete authentication (`lfsr_recovery64`) |
+| darkside nonce2key | `darkside::nonce2key` | common-prefix recovery from NACK parity/keystream |
+| hardnested | `hardnested::*` | ciphertext-only, PM3 `nonces.bin` input, bitsliced multi-core brute force |
+| PRNG checks | `crypto1::validate_prng_nonce`, `nonce_distance` | weak/hard nonce detection |
+
+The hardnested solver loads the Proxmark3 bitflip tables bundled in
+`crates/revgp-crypto1/resources/hardnested_tables.pack`, performs the bitflip
+and sum-property filtering in parallel with `rayon`, and runs a 64-way
+bitsliced Crypto1 brute force across candidate buckets. It is memory hungry
+(about 2.5 GiB peak) and CPU heavy, matching the reference implementation's
+design; on a 16-core machine the included 2969-nonce synthetic end-to-end test
+completes in roughly 6 seconds.
 
 ## Planned features
 
@@ -49,7 +78,9 @@ cargo run -p revgp-cli -- crypto mfkey32 detect.bin
 - Slot/group selection, UID setting (working)
 - Card dump upload/download via XMODEM (working; upload not yet live-tested)
 - Detection data download/clear/parse via XMODEM (working)
-- Crypto1 attacks: mfkey32v2 (working, offline from detection data), darkside, nested, hardnested (incremental)
+- On-device RF collection for active nested/darkside/hardnested nonce
+  acquisition (offline solvers are ready; current RevGP text protocol only
+  exposes emulation/sniffing/detection commands)
 - Optional cross-platform desktop GUI
 
 ## Build and test
@@ -57,6 +88,8 @@ cargo run -p revgp-cli -- crypto mfkey32 detect.bin
 ```sh
 cargo build
 cargo test
+# Heavy synthetic hardnested end-to-end simulation (2969 nonces, recovers key)
+cargo test -p revgp-crypto1 --release hardnested::solver::tests::synthetic -- --ignored
 ```
 
 ## License

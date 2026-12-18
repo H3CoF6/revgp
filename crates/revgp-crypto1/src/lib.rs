@@ -5,8 +5,11 @@
 //! and a future desktop GUI.
 
 pub mod crypto1;
+pub mod darkside;
+pub mod hardnested;
 pub mod key;
 pub mod lfsr;
+pub mod mfkey;
 pub mod mfkey32;
 
 pub use key::Crypto1Key;

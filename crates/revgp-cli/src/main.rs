@@ -105,8 +105,58 @@ enum DetectAction {
 
 #[derive(Debug, Subcommand)]
 enum CryptoAction {
-    /// Recover a key from mfkey32 nonce samples.
+    /// Recover keys from a RevGP/Crypto1 detection capture (mfkey32v2/Moebius).
     Mfkey32 { file: String },
+    /// Classic mfkey32: two reader responses on the same tag nonce.
+    Mfkey32Classic {
+        uid: String,
+        nt: String,
+        nr0: String,
+        ar0: String,
+        nr1: String,
+        ar1: String,
+    },
+    /// Moebius mfkey32v2: two reader responses on two different tag nonces.
+    Mfkey32v2 {
+        uid: String,
+        nt0: String,
+        nr0: String,
+        ar0: String,
+        nt1: String,
+        nr1: String,
+        ar1: String,
+    },
+    /// Known-plaintext-nT nested scenario (one reader response).
+    Mfkey32nested {
+        uid: String,
+        nt: String,
+        nt_enc: String,
+        nr_enc: String,
+        ar_enc: String,
+    },
+    /// Complete authentication (64 bits of keystream).
+    Mfkey64 {
+        uid: String,
+        nt: String,
+        nr: String,
+        ar: String,
+        at: String,
+    },
+    /// Offline darkside nonce2key recovery from NACK parity/keystream data.
+    Darkside {
+        uid: String,
+        nt: String,
+        par: String,
+        ks: String,
+        #[arg(long, default_value = "0")]
+        nr: String,
+        #[arg(long, default_value = "0")]
+        ar: String,
+    },
+    /// Ciphertext-only hardnested attack on a PM3 nonces.bin file.
+    Hardnested { file: String },
+    /// Check tag nonces for the deterministic (weak) Crypto1 PRNG.
+    Prng { nonce: Vec<String> },
 }
 
 fn main() {
@@ -260,6 +310,134 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
             }
+            CryptoAction::Mfkey32Classic {
+                uid,
+                nt,
+                nr0,
+                ar0,
+                nr1,
+                ar1,
+            } => {
+                let key = revgp_crypto1::mfkey::mfkey32(
+                    parse_hex_u32(uid)?,
+                    parse_hex_u32(nt)?,
+                    parse_hex_u32(nr0)?,
+                    parse_hex_u32(ar0)?,
+                    parse_hex_u32(nr1)?,
+                    parse_hex_u32(ar1)?,
+                )
+                .ok_or_else(|| Error::Protocol("mfkey32: key not found".into()))?;
+                println!("Found Key: [{key}]");
+            }
+            CryptoAction::Mfkey32v2 {
+                uid,
+                nt0,
+                nr0,
+                ar0,
+                nt1,
+                nr1,
+                ar1,
+            } => {
+                let key = revgp_crypto1::mfkey::mfkey32v2(
+                    parse_hex_u32(uid)?,
+                    parse_hex_u32(nt0)?,
+                    parse_hex_u32(nr0)?,
+                    parse_hex_u32(ar0)?,
+                    parse_hex_u32(nt1)?,
+                    parse_hex_u32(nr1)?,
+                    parse_hex_u32(ar1)?,
+                )
+                .ok_or_else(|| Error::Protocol("mfkey32v2: key not found".into()))?;
+                println!("Found Key: [{key}]");
+            }
+            CryptoAction::Mfkey32nested {
+                uid,
+                nt,
+                nt_enc,
+                nr_enc,
+                ar_enc,
+            } => {
+                let key = revgp_crypto1::mfkey::mfkey32nested(
+                    parse_hex_u32(uid)?,
+                    parse_hex_u32(nt)?,
+                    parse_hex_u32(nt_enc)?,
+                    parse_hex_u32(nr_enc)?,
+                    parse_hex_u32(ar_enc)?,
+                )
+                .ok_or_else(|| Error::Protocol("mfkey32nested: key not found".into()))?;
+                println!("Found Key: [{key}]");
+            }
+            CryptoAction::Mfkey64 {
+                uid,
+                nt,
+                nr,
+                ar,
+                at,
+            } => {
+                let key = revgp_crypto1::mfkey::mfkey64(
+                    parse_hex_u32(uid)?,
+                    parse_hex_u32(nt)?,
+                    parse_hex_u32(nr)?,
+                    parse_hex_u32(ar)?,
+                    parse_hex_u32(at)?,
+                )
+                .ok_or_else(|| Error::Protocol("mfkey64: key not found".into()))?;
+                println!("Found Key: [{key}]");
+            }
+            CryptoAction::Darkside {
+                uid,
+                nt,
+                par,
+                ks,
+                nr,
+                ar,
+            } => {
+                let keys = revgp_crypto1::darkside::nonce2key(
+                    parse_hex_u32(uid)?,
+                    parse_hex_u32(nt)?,
+                    parse_hex_u32(nr)?,
+                    parse_hex_u32(ar)?,
+                    parse_hex_u64(par)?,
+                    parse_hex_u64(ks)?,
+                );
+                if keys.is_empty() {
+                    return Err(Error::Protocol("darkside nonce2key: no key found".into()));
+                }
+                for key in keys {
+                    println!("Found Key: [{key:012X}]");
+                }
+            }
+            CryptoAction::Hardnested { file } => {
+                use revgp_crypto1::hardnested::read_nonce_file;
+                let nf = read_nonce_file(file).map_err(|e| Error::Protocol(e.to_string()))?;
+                println!(
+                    "cuid={:08X} block={} key_type={} nonces={}",
+                    nf.cuid,
+                    nf.block,
+                    if nf.key_type == 0 { 'A' } else { 'B' },
+                    nf.nonces.len()
+                );
+                let key = revgp_crypto1::hardnested::recover_from_nonces(nf.cuid, &nf.nonces)
+                    .map_err(|e| Error::Protocol(e.to_string()))?
+                    .ok_or_else(|| Error::Protocol("hardnested: key not found".into()))?;
+                println!("Found Key: [{key}]");
+            }
+            CryptoAction::Prng { nonce } => {
+                let mut parsed = Vec::new();
+                for n in nonce {
+                    let nt = parse_hex_u32(n)?;
+                    parsed.push(nt);
+                    let weak = revgp_crypto1::crypto1::validate_prng_nonce(nt);
+                    println!(
+                        "{nt:08X}: {} PRNG",
+                        if weak { "WEAK (deterministic)" } else { "HARD" }
+                    );
+                }
+                for pair in parsed.windows(2) {
+                    let d = revgp_crypto1::crypto1::nonce_distance(pair[0], pair[1]);
+                    println!("nonce_distance({:08X}, {:08X}) = {d}", pair[0], pair[1]);
+                }
+            }
         },
     }
     Ok(())
@@ -295,6 +473,18 @@ fn crack_detection_packet(
         }
     }
     results
+}
+
+fn parse_hex_u32(s: &str) -> Result<u32> {
+    let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+    u32::from_str_radix(t, 16)
+        .map_err(|_| Error::Protocol(format!("invalid 32-bit hex value: {s}")))
+}
+
+fn parse_hex_u64(s: &str) -> Result<u64> {
+    let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+    u64::from_str_radix(t, 16)
+        .map_err(|_| Error::Protocol(format!("invalid 64-bit hex value: {s}")))
 }
 
 fn open_device(cli: &Cli) -> Result<Device<Box<dyn Transport>>> {

@@ -118,6 +118,48 @@ pub fn even32(x: u32) -> u32 {
     x.count_ones() & 1
 }
 
+/// Odd parity of a byte (`oddparity8` in the reference tools).
+#[inline(always)]
+pub const fn oddparity8(x: u8) -> u8 {
+    (x.count_ones() as u8 & 1) ^ 1
+}
+
+/// Even parity of a byte.
+#[inline(always)]
+pub const fn evenparity8(x: u8) -> u8 {
+    x.count_ones() as u8 & 1
+}
+
+/// Distance (in PRNG clocks) from one weak tag nonce to another.
+///
+/// Port of crapto1 `nonce_distance`: valid for nonces produced by the
+/// deterministic MIFARE Classic PRNG.
+pub fn nonce_distance(from: u32, to: u32) -> i32 {
+    static DIST: std::sync::LazyLock<Vec<u16>> = std::sync::LazyLock::new(|| {
+        let mut dist = vec![0u16; 1 << 16];
+        let mut x: u16 = 1;
+        for i in 1..=u16::MAX {
+            dist[(((x & 0xff) << 8) | (x >> 8)) as usize] = i;
+            x = (x >> 1) | ((x ^ (x >> 2) ^ (x >> 3) ^ (x >> 5)) << 15);
+        }
+        dist
+    });
+    let to_idx = (to >> 16) as usize;
+    let from_idx = (from >> 16) as usize;
+    (65535 + DIST[to_idx] as i32 - DIST[from_idx] as i32) % 65535
+}
+
+/// Check whether a tag nonce is deterministic (weak PRNG / darkside-prone).
+pub fn validate_prng_nonce(nonce: u32) -> bool {
+    let mut x = (nonce >> 16) as u16;
+    x = ((x & 0xff) << 8) | (x >> 8);
+    for _ in 0..16 {
+        x = (x >> 1) | ((x ^ (x >> 2) ^ (x >> 3) ^ (x >> 5)) << 15);
+    }
+    x = ((x & 0xff) << 8) | (x >> 8);
+    x as u32 == (nonce & 0xffff)
+}
+
 /// Create a Crypto1 state initialized from a 48-bit key.
 pub fn crypto1_create(key: u64) -> Crypto1State {
     let mut odd = 0u32;
@@ -271,5 +313,24 @@ mod tests {
         crypto1_word(&mut s, 0xC3F514D6, true);
         let ks = crypto1_word(&mut s, 0, false);
         assert_eq!(ks, ar_enc ^ prng_successor(nt, 64));
+    }
+
+    #[test]
+    fn weak_prng_validation() {
+        // Construct a deterministic nonce by running the 16-step high-word
+        // transform and checking validate_prng_nonce accepts it.
+        let high: u16 = 0x1234;
+        let mut x = ((high & 0xff) << 8) | (high >> 8);
+        for _ in 0..16 {
+            x = (x >> 1) | ((x ^ (x >> 2) ^ (x >> 3) ^ (x >> 5)) << 15);
+        }
+        let low = ((x & 0xff) << 8) | (x >> 8);
+        let nonce = ((high as u32) << 16) | low as u32;
+        assert!(validate_prng_nonce(nonce));
+        // Consecutive weak nonces produced by prng_successor are reachable.
+        let next = prng_successor(nonce, 1);
+        assert!(validate_prng_nonce(next));
+        let d = nonce_distance(nonce, next);
+        assert!(d == 1 || d == 65534 || d == 0, "d={d}");
     }
 }
