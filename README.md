@@ -31,6 +31,8 @@ cargo run -p revgp-cli -- --device /dev/ttyUSB0 --baud 115200 info
 
 # Read-only queries
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D slot
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D uid
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D identify
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D raw 'UIDSIZE?'
 
 # XMODEM transfers

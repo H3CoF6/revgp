@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::card::CardInfo;
 use crate::device::{Slot, SlotGroup};
 use crate::error::{Error, Result};
 use crate::protocol::{Command, Response};
@@ -169,6 +170,12 @@ impl<T: Transport> Device<T> {
         parse_u32(&response.data, "UIDSIZE?")
     }
 
+    /// Identify a physical card placed on the antenna (`IDENTIFY`).
+    pub fn identify_card(&mut self) -> Result<CardInfo> {
+        let response = self.execute(&Command::Identify)?;
+        CardInfo::parse(&response.data)
+    }
+
     /// Query the memory size.
     pub fn memory_size(&mut self) -> Result<u32> {
         let response = self.execute(&Command::GetMemorySize)?;
@@ -256,6 +263,19 @@ mod tests {
         let mut device = Device::new(transport);
         assert_eq!(device.active_slot_setting().unwrap(), 9);
         assert_eq!(device.transport().written(), b"SETTING?\r\n");
+    }
+
+    #[test]
+    fn identify_card_round_trip() {
+        let transport = MockTransport::with_input(
+            b"101:OK WITH TEXT\r\nATQA:\t0000\r\nUID:\t84932154\r\nSAK:\t00\r\n".to_vec(),
+        );
+        let mut device = Device::new(transport);
+        let card = device.identify_card().unwrap();
+        assert_eq!(card.atqa, "0000");
+        assert_eq!(card.uid, "84932154");
+        assert_eq!(card.sak, "00");
+        assert_eq!(device.transport().written(), b"IDENTIFY\r\n");
     }
 
     #[test]

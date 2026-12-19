@@ -77,7 +77,7 @@ Commands known from the Android app (`ChameleonCMDStr.revgCMDMap`):
 | `KEYDOWNLOAD` / `KEYUPLOAD` | Download/upload keys (XMODEM) |
 | `STORE` | Store slot data |
 | `RESET` | Reset device |
-| `IDENTIFY` | Identify card |
+| `IDENTIFY` | Identify physical card on antenna; returns `ATQA:\t<hex>`, `UID:\t<hex>`, `SAK:\t<hex>` lines |
 
 ### Verified queries
 

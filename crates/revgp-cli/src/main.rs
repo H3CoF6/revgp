@@ -53,11 +53,13 @@ enum Commands {
         #[arg(long)]
         group: Option<u8>,
     },
-    /// Set the card UID.
+    /// Query or set the emulated slot UID (`UID?` / `UID=<hex>`).
     Uid {
-        /// UID as a hex string.
-        uid: String,
+        /// UID as a hex string; omit to query the current slot UID.
+        uid: Option<String>,
     },
+    /// Read a physical card placed on the antenna (`IDENTIFY`).
+    Identify,
     /// Download or upload card dumps.
     Dump {
         #[command(subcommand)]
@@ -196,14 +198,27 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Commands::Uid { uid } => {
-            let uid = uid.trim();
-            if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(Error::Protocol("UID must be a non-empty hex string".into()));
+        Commands::Uid { uid } => match uid {
+            None => {
+                let mut device = open_device(&cli)?;
+                println!("{}", device.uid_raw()?);
             }
+            Some(uid) => {
+                let uid = uid.trim();
+                if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(Error::Protocol("UID must be a non-empty hex string".into()));
+                }
+                let mut device = open_device(&cli)?;
+                let response = device.set_uid(uid)?;
+                print_response(&response);
+            }
+        },
+        Commands::Identify => {
             let mut device = open_device(&cli)?;
-            let response = device.set_uid(uid)?;
-            print_response(&response);
+            let card = device.identify_card()?;
+            println!("ATQA: {}", card.atqa);
+            println!("UID: {}", card.uid);
+            println!("SAK: {}", card.sak);
         }
         Commands::Raw { line } => {
             let mut device = open_device(&cli)?;

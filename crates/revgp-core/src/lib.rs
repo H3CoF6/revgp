@@ -4,6 +4,7 @@
 //! The crate is deliberately transport-agnostic: serial, Bluetooth RFCOMM,
 //! BLE GATT, and mock transports all sit behind [`Transport`].
 
+pub mod card;
 pub mod detection;
 pub mod device;
 pub mod error;
@@ -12,6 +13,7 @@ pub mod session;
 pub mod transport;
 pub mod xmodem;
 
+pub use card::CardInfo;
 pub use detection::{DetectionPacket, DetectionUnit};
 pub use device::{Slot, SlotGroup};
 pub use error::{Error, Result};
