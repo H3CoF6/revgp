@@ -12,6 +12,7 @@ path = "src/main.rs"
 clap.workspace = true
 revgp-core.workspace = true
 revgp-crypto1.workspace = true
+revgp-pn532.workspace = true
 revgp-transport-ble.workspace = true
 revgp-transport-serial.workspace = true
 

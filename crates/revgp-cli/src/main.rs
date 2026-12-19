@@ -1,9 +1,11 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use revgp_core::{
     Command, DetectionPacket, Device, DeviceTimeouts, Error, Result, Slot, SlotGroup, Transport,
 };
+use revgp_pn532::mifare::{capture_nested_nonce, read_plain_nonce};
+use revgp_pn532::{KeyType, Pn532};
 use revgp_transport_ble::{BleConfig, BleTransport};
 use revgp_transport_serial::{SerialConfig, SerialTransport};
 
@@ -41,6 +43,23 @@ enum TransportKind {
     Ble,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum KeyKind {
+    #[value(name = "A", alias = "a")]
+    A,
+    #[value(name = "B", alias = "b")]
+    B,
+}
+
+impl From<KeyKind> for KeyType {
+    fn from(value: KeyKind) -> Self {
+        match value {
+            KeyKind::A => KeyType::A,
+            KeyKind::B => KeyType::B,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Query device information.
@@ -60,6 +79,15 @@ enum Commands {
     },
     /// Read a physical card placed on the antenna (`IDENTIFY`).
     Identify,
+    /// Probe card PRNG weaknesses through the PN532 reader bridge.
+    Check {
+        /// Number of plaintext tag nonces to sample.
+        #[arg(long, default_value_t = 16)]
+        samples: usize,
+        /// Block whose auth command is used to solicit nonces.
+        #[arg(long, default_value_t = 0)]
+        block: u8,
+    },
     /// Download or upload card dumps.
     Dump {
         #[command(subcommand)]
@@ -157,6 +185,31 @@ enum CryptoAction {
     },
     /// Ciphertext-only hardnested attack on a PM3 nonces.bin file.
     Hardnested { file: String },
+    /// Collect encrypted target-sector nonces for the hardnested solver using
+    /// a known sector key and the device's PN532 reader bridge.
+    HardnestedCollect {
+        /// Known 48-bit sector key (12 hex digits, e.g. FFFFFFFFFFFF).
+        #[arg(long)]
+        known_key: String,
+        /// Key type of the known key.
+        #[arg(long, value_enum, default_value_t = KeyKind::A)]
+        known_key_type: KeyKind,
+        /// Block authenticated with the known key.
+        #[arg(long)]
+        known_block: u8,
+        /// Key type whose nonces should be collected.
+        #[arg(long, value_enum, default_value_t = KeyKind::A)]
+        target_key_type: KeyKind,
+        /// Target block whose key will be recovered.
+        #[arg(long)]
+        target_block: u8,
+        /// Number of nonces to collect (must be even for PM3 records).
+        #[arg(long, default_value_t = 300)]
+        count: usize,
+        /// Output PM3 nonce file path.
+        #[arg(short, long)]
+        out: String,
+    },
     /// Check tag nonces for the deterministic (weak) Crypto1 PRNG.
     Prng { nonce: Vec<String> },
 }
@@ -219,6 +272,58 @@ fn run(cli: Cli) -> Result<()> {
             println!("ATQA: {}", card.atqa);
             println!("UID: {}", card.uid);
             println!("SAK: {}", card.sak);
+        }
+        Commands::Check { samples, block } => {
+            use revgp_crypto1::crypto1::validate_prng_nonce;
+
+            let mut pn = open_pn532(&cli)?;
+            let target = pn
+                .in_list_passive_target()?
+                .ok_or_else(|| Error::Protocol("no card found on antenna".into()))?;
+            println!(
+                "UID: {}",
+                target
+                    .uid
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
+            );
+            println!(
+                "ATQA: {:02X}{:02X}  SAK: {:02X}",
+                target.atqa[1], target.atqa[0], target.sak
+            );
+            let mut nonces = Vec::with_capacity(*samples);
+            for _ in 0..*samples {
+                nonces.push(read_plain_nonce(&mut pn, *block)?);
+            }
+            let weak = nonces
+                .iter()
+                .filter(|&&nonce| validate_prng_nonce(nonce))
+                .count();
+            print!("sampled tag nonces:");
+            for nonce in &nonces {
+                print!(" {nonce:08X}");
+            }
+            println!();
+            let distances: Vec<i32> = nonces
+                .windows(2)
+                .map(|pair| revgp_crypto1::crypto1::nonce_distance(pair[0], pair[1]))
+                .collect();
+            if !distances.is_empty() {
+                println!("consecutive nonce_distance: {distances:?}");
+            }
+            if weak > 0 {
+                println!(
+                    "PRNG check: WEAK ({weak}/{} deterministic nonce(s)) — card exposes a PRNG weakness",
+                    nonces.len()
+                );
+            } else {
+                println!(
+                    "PRNG check: no weak deterministic nonce pattern detected ({}/{} samples)",
+                    weak,
+                    nonces.len()
+                );
+            }
         }
         Commands::Raw { line } => {
             let mut device = open_device(&cli)?;
@@ -437,6 +542,78 @@ fn run(cli: Cli) -> Result<()> {
                     .ok_or_else(|| Error::Protocol("hardnested: key not found".into()))?;
                 println!("Found Key: [{key}]");
             }
+            CryptoAction::HardnestedCollect {
+                known_key,
+                known_key_type,
+                known_block,
+                target_key_type,
+                target_block,
+                count,
+                out,
+            } => {
+                if *count == 0 || count % 2 != 0 {
+                    return Err(Error::Protocol(
+                        "hardnested-collect count must be a positive even number".into(),
+                    ));
+                }
+                let key = parse_hex_u48(known_key)?;
+                let mut pn = open_pn532(&cli)?;
+                let target = pn
+                    .in_list_passive_target()?
+                    .ok_or_else(|| Error::Protocol("no card found on antenna".into()))?;
+                let uid = target.uid_u32()?;
+                println!(
+                    "card UID: {}",
+                    target
+                        .uid
+                        .iter()
+                        .map(|b| format!("{b:02X}"))
+                        .collect::<String>()
+                );
+                let started = Instant::now();
+                let mut captures = Vec::with_capacity(*count);
+                for index in 0..*count {
+                    let capture = capture_nested_nonce(
+                        &mut pn,
+                        &target,
+                        key,
+                        (*known_key_type).into(),
+                        *known_block,
+                        (*target_key_type).into(),
+                        *target_block,
+                    )?
+                    .ok_or_else(|| {
+                        Error::Protocol(format!(
+                            "nested auth failed after {index} nonce(s); wrong known key or card rejected nested auth"
+                        ))
+                    })?;
+                    captures.push(capture);
+                    let done = index + 1;
+                    if done % 20 == 0 || done == *count {
+                        let elapsed = started.elapsed();
+                        println!(
+                            "collected {done}/{} nonces in {:.2?} ({:.1} ms/nonce)",
+                            *count,
+                            elapsed,
+                            elapsed.as_secs_f64() * 1000.0 / done as f64
+                        );
+                    }
+                }
+                let mut data = Vec::with_capacity(6 + captures.len() / 2 * 9);
+                data.extend_from_slice(&uid.to_be_bytes());
+                data.push(*target_block);
+                data.push(KeyType::from(*target_key_type).flag());
+                for pair in captures.chunks_exact(2) {
+                    data.extend_from_slice(&pair[0].nonce_enc.to_be_bytes());
+                    data.extend_from_slice(&pair[1].nonce_enc.to_be_bytes());
+                    data.push(((pair[0].par_enc & 0x0f) << 4) | (pair[1].par_enc & 0x0f));
+                }
+                std::fs::write(out, &data)?;
+                println!(
+                    "saved {} nonces to {out}; run `revgp crypto hardnested {out}` to recover the key",
+                    captures.len()
+                );
+            }
             CryptoAction::Prng { nonce } => {
                 let mut parsed = Vec::new();
                 for n in nonce {
@@ -502,29 +679,59 @@ fn parse_hex_u64(s: &str) -> Result<u64> {
         .map_err(|_| Error::Protocol(format!("invalid 64-bit hex value: {s}")))
 }
 
-fn open_device(cli: &Cli) -> Result<Device<Box<dyn Transport>>> {
+fn parse_hex_u48(s: &str) -> Result<u64> {
+    let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+    if t.is_empty() || t.len() > 12 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Protocol(format!(
+            "key must be 12 hex digits (48 bits): {s}"
+        )));
+    }
+    u64::from_str_radix(t, 16)
+        .map_err(|_| Error::Protocol(format!("invalid 48-bit hex key: {s}")))
+}
+
+fn open_transport(cli: &Cli) -> Result<Box<dyn Transport>> {
     let target = cli.device.as_deref().ok_or_else(|| {
         Error::Protocol("missing --device (serial path or BLE address/name)".into())
     })?;
     let kind = cli.transport.unwrap_or_else(|| infer_transport(target));
 
-    let transport: Box<dyn Transport> = match kind {
-        TransportKind::Serial => Box::new(SerialTransport::open(
+    match kind {
+        TransportKind::Serial => Ok(Box::new(SerialTransport::open(
             target,
             SerialConfig {
                 baud_rate: cli.baud,
                 ..SerialConfig::default()
             },
-        )?),
-        TransportKind::Ble => Box::new(BleTransport::connect(target, BleConfig::default())?),
-        TransportKind::Rfcomm => return Err(Error::Unsupported("RFCOMM transport")),
-    };
+        )?)),
+        TransportKind::Ble => Ok(Box::new(BleTransport::connect(
+            target,
+            BleConfig::default(),
+        )?)),
+        TransportKind::Rfcomm => Err(Error::Unsupported("RFCOMM transport")),
+    }
+}
 
+fn open_device(cli: &Cli) -> Result<Device<Box<dyn Transport>>> {
+    let transport = open_transport(cli)?;
     let timeouts = DeviceTimeouts {
         response: Duration::from_millis(cli.timeout_ms),
         ..DeviceTimeouts::default()
     };
     Ok(Device::with_timeouts(transport, timeouts))
+}
+
+/// Open a PN532 reader session (switches the device to slot 9 reader mode).
+fn open_pn532(cli: &Cli) -> Result<Pn532<Box<dyn Transport>>> {
+    let transport = open_transport(cli)?;
+    let mut device = Device::new(transport);
+    if device.active_slot_setting()? != 9 {
+        device.set_slot(Slot::new(9))?;
+    }
+    let transport = device.into_inner();
+    let mut pn532 = Pn532::with_timeout(transport, Duration::from_millis(cli.timeout_ms.max(500)));
+    pn532.init_reader()?;
+    Ok(pn532)
 }
 
 fn infer_transport(target: &str) -> TransportKind {

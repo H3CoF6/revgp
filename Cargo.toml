@@ -6,6 +6,7 @@ members = [
     "crates/revgp-cli",
     "crates/revgp-transport-serial",
     "crates/revgp-transport-ble",
+    "crates/revgp-pn532",
 ]
 
 [workspace.package]
@@ -20,6 +21,7 @@ revgp-core = { path = "crates/revgp-core" }
 revgp-crypto1 = { path = "crates/revgp-crypto1" }
 revgp-transport-serial = { path = "crates/revgp-transport-serial" }
 revgp-transport-ble = { path = "crates/revgp-transport-ble" }
+revgp-pn532 = { path = "crates/revgp-pn532" }
 btleplug = "0.13.6"
 clap = { version = "4.6", features = ["derive"] }
 futures = "0.3"

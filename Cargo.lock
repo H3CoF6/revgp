@@ -676,6 +676,7 @@ dependencies = [
  "clap",
  "revgp-core",
  "revgp-crypto1",
+ "revgp-pn532",
  "revgp-transport-ble",
  "revgp-transport-serial",
 ]
@@ -693,6 +694,14 @@ version = "0.1.0"
 dependencies = [
  "lz4_flex",
  "rayon",
+]
+
+[[package]]
+name = "revgp-pn532"
+version = "0.1.0"
+dependencies = [
+ "revgp-core",
+ "revgp-crypto1",
 ]
 
 [[package]]

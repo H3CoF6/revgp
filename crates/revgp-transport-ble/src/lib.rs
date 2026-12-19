@@ -153,6 +153,7 @@ impl BleTransport {
                         }
                     }
                     connected_thread.store(false, Ordering::SeqCst);
+                    let _ = peripheral.disconnect().await;
                 });
             })
             .map_err(|err| Error::Transport(format!("failed to spawn BLE worker: {err}")))?;

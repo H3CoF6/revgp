@@ -141,3 +141,21 @@ should be ignored by the parser.
 - The local CH340 adapter currently fails probe on newer kernels with
   `failed to read break control: -121`; this is a host driver issue, not a
   protocol issue.
+
+## PN532 online reader mode (slot 9)
+
+Selecting slot `9` puts the device into `PN532_ONLINE_READER` mode. In this
+mode the device bridges raw PN532 UART frames instead of the text protocol:
+
+- Host sends the 16-byte wakeup sequence `55 55 00 ... 00`, then sleeps ~100 ms.
+- Frames are `00 00 FF LEN LCS D4 CMD ... DCS 00`; the device replies with an
+  ACK frame `00 00 FF 00 FF 00` followed by a `D5` response frame.
+- Commands used by the CLI: `GetFirmwareVersion` (0x02), `ReadRegister` (0x06),
+  `WriteRegister` (0x08), `SAMConfiguration` (0x14), `RFConfiguration` (0x32),
+  `InCommunicateThru` (0x42) and `InListPassiveTarget` (0x4A).
+- For raw MIFARE Classic auth, clear the Tx/RxMode auto-CRC bit (bit 7 of
+  registers `0x6302`/`0x6303`) and send the command with its own CRC_A.
+- Bit-level transceives (needed to capture response parity bits) set bit 4 of
+  `0x630D`, program `0x633D` to the number of valid bits in the final byte,
+  and use the libnfc 9-bit data+parity packing for `InCommunicateThru`.
+

@@ -2,7 +2,7 @@
 
 Cross-platform open-source host program for **ChameleonMini RevGP / PCR Panda V2.0 / pcr532**, written in Rust.
 
-> Status: protocol core, BLE/serial transports, XMODEM dump/detection transfer, and offline Crypto1 attack suite are working. CLI supports `info`, slot/group queries and updates, UID updates, raw commands, detection download/clear, dump download/upload, and offline key recovery (`mfkey32`, `mfkey32v2`, `mfkey32nested`, `mfkey64`, darkside `nonce2key`, and hardnested).
+> Status: protocol core, BLE/serial transports, XMODEM dump/detection transfer, PN532 reader bridge, and offline Crypto1 attack suite are working. CLI supports `info`, slot/group queries and updates, UID updates, raw commands, card PRNG checking, detection download/clear, dump download/upload, hardnested nonce collection, and offline key recovery (`mfkey32`, `mfkey32v2`, `mfkey32nested`, `mfkey64`, darkside `nonce2key`, and hardnested).
 
 ## Workspace layout
 
@@ -12,6 +12,7 @@ Cross-platform open-source host program for **ChameleonMini RevGP / PCR Panda V2
 | `crates/revgp-transport-serial` | USB serial / UART transport (8N1, default 115200 baud) |
 | `crates/revgp-transport-ble` | BLE GATT transparent-UART transport (`ff00/ff01/ff02`) |
 | `crates/revgp-crypto1` | Crypto1 primitives, PRNG helpers and offline key recovery (mfkey*, darkside, hardnested) |
+| `crates/revgp-pn532` | PN532 UART framing, register/bit-level transceives, MIFARE Classic auth and nested nonce capture |
 | `crates/revgp-cli` | Command-line interface (`revgp`) |
 
 The upper layers only depend on `revgp_core::Transport`; serial and BLE are
@@ -34,6 +35,14 @@ cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D slot
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D uid
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D identify
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D raw 'UIDSIZE?'
+
+# PN532 reader bridge (slot 9 / PN532_ONLINE_READER)
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D check --samples 16
+
+# Collect nested-auth nonces for the hardnested solver using a known sector key
+cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D crypto hardnested-collect \
+    --known-key FFFFFFFFFFFF --known-block 0 --known-key-type A \
+    --target-block 4 --target-key-type A --count 300 --out nonces.bin
 
 # XMODEM transfers
 cargo run -p revgp-cli -- --device D7:5F:36:B7:F9:5D detect get detect.bin
@@ -78,6 +87,7 @@ completes in roughly 6 seconds.
 
 - Real serial / BLE transports (working; RFCOMM/SPP still TODO)
 - Slot/group selection, UID setting (working)
+- Device PN532 reader mode: card PRNG check and hardnested nonce acquisition (working)
 - Card dump upload/download via XMODEM (working; upload not yet live-tested)
 - Detection data download/clear/parse via XMODEM (working)
 - On-device RF collection for active nested/darkside/hardnested nonce
