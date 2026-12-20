@@ -210,6 +210,18 @@ enum CryptoAction {
         #[arg(short, long)]
         out: String,
     },
+    /// PCR532/APK `combrute` weak-PRNG nonce brute force (8 hex fields:
+    /// uid nt_enc nt_par_err nr_enc ar_enc ar_par_err at_enc at_par_err).
+    Combrute {
+        uid: String,
+        nt_enc: String,
+        nt_par_err: String,
+        nr_enc: String,
+        ar_enc: String,
+        ar_par_err: String,
+        at_enc: String,
+        at_par_err: String,
+    },
     /// Check tag nonces for the deterministic (weak) Crypto1 PRNG.
     Prng { nonce: Vec<String> },
 }
@@ -614,6 +626,45 @@ fn run(cli: Cli) -> Result<()> {
                     captures.len()
                 );
             }
+            CryptoAction::Combrute {
+                uid,
+                nt_enc,
+                nt_par_err,
+                nr_enc,
+                ar_enc,
+                ar_par_err,
+                at_enc,
+                at_par_err,
+            } => {
+                let input = revgp_crypto1::combrute::BruteForceInput {
+                    uid: parse_hex_u32(uid)?,
+                    nt_enc: parse_hex_u32(nt_enc)?,
+                    nt_par_err: parse_hex_u16(nt_par_err)?,
+                    nr_enc: parse_hex_u32(nr_enc)?,
+                    ar_enc: parse_hex_u32(ar_enc)?,
+                    ar_par_err: parse_hex_u16(ar_par_err)?,
+                    at_enc: parse_hex_u32(at_enc)?,
+                    at_par_err: parse_hex_u16(at_par_err)?,
+                };
+                let constraint = input.constraint();
+                println!("uid:            {:08X}", input.uid);
+                println!("nt encrypted:   {:08X}", input.nt_enc);
+                println!("nt parity err:  {:04X}", input.nt_par_err);
+                println!("nr encrypted:   {:08X}", input.nr_enc);
+                println!("ar encrypted:   {:08X}", input.ar_enc);
+                println!("ar parity err:  {:04X}", input.ar_par_err);
+                println!("at encrypted:   {:08X}", input.at_enc);
+                println!("at parity err:  {:04X}", input.at_par_err);
+                println!(
+                    "constraint:     {:04X} (10-bit filter {:010b})",
+                    constraint,
+                    constraint & 0x3ff
+                );
+                let started = Instant::now();
+                let key = revgp_crypto1::combrute::recover_key(&input)
+                    .ok_or_else(|| Error::Protocol("combrute: key not found".into()))?;
+                println!("Found Key: [{}] ({:.2?})", key, started.elapsed());
+            }
             CryptoAction::Prng { nonce } => {
                 let mut parsed = Vec::new();
                 for n in nonce {
@@ -671,6 +722,12 @@ fn parse_hex_u32(s: &str) -> Result<u32> {
     let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
     u32::from_str_radix(t, 16)
         .map_err(|_| Error::Protocol(format!("invalid 32-bit hex value: {s}")))
+}
+
+fn parse_hex_u16(s: &str) -> Result<u16> {
+    let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+    u16::from_str_radix(t, 16)
+        .map_err(|_| Error::Protocol(format!("invalid 16-bit hex value: {s}")))
 }
 
 fn parse_hex_u64(s: &str) -> Result<u64> {

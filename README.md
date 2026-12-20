@@ -60,6 +60,8 @@ cargo run -p revgp-cli -- crypto mfkey32nested <uid> <nt> <nt_enc> <nr_enc> <ar_
 cargo run -p revgp-cli -- crypto mfkey64 <uid> <nt> <nr> <ar> <at>
 cargo run -p revgp-cli -- crypto darkside <uid> <nt> <par_info> <ks_info> [--nr N] [--ar A]
 cargo run -p revgp-cli -- crypto hardnested nonces.bin
+# PCR532/APK -X 22 "nobugcard" combrute solver (offline encrypted auth transcript)
+cargo run -p revgp-cli -- crypto combrute <uid> <nt_enc> <nt_par_err> <nr_enc> <ar_enc> <ar_par_err> <at_enc> <at_par_err>
 cargo run -p revgp-cli -- crypto prng <nt1> [nt2 ...]
 ```
 
@@ -73,6 +75,7 @@ cargo run -p revgp-cli -- crypto prng <nt1> [nt2 ...]
 | mfkey64 | `mfkey::mfkey64` | one complete authentication (`lfsr_recovery64`) |
 | darkside nonce2key | `darkside::nonce2key` | common-prefix recovery from NACK parity/keystream |
 | hardnested | `hardnested::*` | ciphertext-only, PM3 `nonces.bin` input, bitsliced multi-core brute force |
+| combrute nonce brute force | `combrute::recover_key` | port of PCR532/APK `combrute` (`libmfoc.so`): enumerates weak-PRNG tag nonces (`hi << 16 \| suc(hi,16)`), filters with parity/encrypted-word constraints, then recovers via `lfsr_recovery64`; multi-core via `rayon` |
 | PRNG checks | `crypto1::validate_prng_nonce`, `nonce_distance` | weak/hard nonce detection |
 
 The hardnested solver loads the Proxmark3 bitflip tables bundled in

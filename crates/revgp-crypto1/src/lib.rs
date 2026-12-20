@@ -4,6 +4,7 @@
 //! attacks can be tested against captured vectors and reused by both the CLI
 //! and a future desktop GUI.
 
+pub mod combrute;
 pub mod crypto1;
 pub mod darkside;
 pub mod hardnested;
